@@ -1,7 +1,7 @@
-// IMDb ocjene i filtriranje iz IMDb-ovih službenih skupova podataka (datasets.imdbws.com, osobna nekomercijalna upotreba).
-// Cinemetin katalog "imdbRating" nije poredan po ocjeni (~50 novijih popularnih), pa filtri "★ 8.5+" i "Najbolje
-// ocijenjeno" trebaju pravi izvor. Čuvamo samo filmove/serije s ≥ 1000 glasova (~70 tis. redaka) u DATA_DIR/imdb-index.json.
-// Ocjene (8,7 MB) se osvježavaju tjedno, popis naslova (230 MB) mjesečno — u pozadini, nikad dok traje gledanje.
+// IMDb ratings and filtering from IMDb's official datasets (datasets.imdbws.com, personal non-commercial use).
+// Cinemeta's "imdbRating" catalog is not sorted by rating (~50 newer popular titles), so the "★ 8.5+" and "Top rated"
+// filters need a real source. Only films and series with at least 1000 votes (~70k rows) are kept in DATA_DIR/imdb-index.json.
+// Ratings (8.7 MB) refresh weekly, the title list (230 MB) monthly: in the background, never while something is playing.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -11,7 +11,7 @@ import { DATA_DIR } from '../scripts/secrets.mjs';
 
 const BASE = 'https://datasets.imdbws.com/';
 const FILE = path.join(DATA_DIR, 'imdb-index.json');
-const MIN_VOTES = 1000, C = 7.0; // C ≈ prosječna IMDb ocjena (za ponderiranu "Top" ocjenu)
+const MIN_VOTES = 1000, C = 7.0; // C ≈ average IMDb rating (for the weighted "Top" score)
 const DAY = 864e5;
 
 export const fold = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
@@ -41,7 +41,7 @@ export function buildIndex(ratings, basics) {
 // IMDb Top formula: v/(v+m)·R + m/(v+m)·C
 export const weighted = (R, v, m, c = C) => v / (v + m) * R + m / (v + m) * c;
 
-// sort: 'top' (IMDb Top) | 'rating' | 'votes' | 'year'. minVotes zadano: 25 000 filmovi / 10 000 serije (prag IMDb Top liste).
+// sort: 'top' (IMDb Top) | 'rating' | 'votes' | 'year'. minVotes default: 25,000 films / 10,000 series (the IMDb Top list threshold).
 export function query(rows, { type = 'movie', genres = [], yearFrom, yearTo, minRating, minVotes, minRuntime, maxRuntime, sort = 'top', skip = 0, limit = 50 } = {}) {
   const mv = minVotes ?? (type === 'series' ? 10000 : 25000), m = type === 'series' ? 10000 : 25000;
   const out = rows.filter(r => r.type === type && r.votes >= mv && (!minRating || r.rating >= minRating)
@@ -56,19 +56,19 @@ export function query(rows, { type = 'movie', genres = [], yearFrom, yearTo, min
   return out.sort(by).slice(+skip || 0, (+skip || 0) + limit);
 }
 
-// Pretraga po naslovu: bez dijakritike, sve riječi moraju biti u naslovu, najpoznatije prvo.
+// Title search: ignores diacritics, every word must be in the title, best known first.
 export function searchIndex(rows, q, limit = 20) {
   const words = fold(q).split(/\s+/).filter(Boolean);
   if (words.join('').length < 2) return [];
   return rows.filter(r => words.every(w => (r.key ??= fold(r.title)).includes(w))).sort((a, b) => b.votes - a.votes).slice(0, limit);
 }
 
-// --- učitavanje i osvježavanje (I/O) ---
+// --- loading and refreshing (I/O) ---
 let state = { rows: [], byId: new Map(), basicsAt: 0, ratingsAt: 0 };
 const setRows = (rows, basicsAt, ratingsAt) => { state = { rows, byId: new Map(rows.map(r => [r.id, r])), basicsAt, ratingsAt }; };
-// Spremljeni oblik (save()) → indeks. Kino na Samsung TV-u ga dobiva s PC-a (server/tvgate.mjs /imdb) i učita ovime.
+// Saved form (save()) → index. Kino on the Samsung TV gets it from the PC (server/tvgate.mjs /imdb) and loads it with this.
 export function loadIndex(j) {
-  setRows(j.rows.map(([id, type, title, year, g, rating, votes, runtime]) => ({ id, type, title, year, genres: g ? g.split(',') : [], rating, votes, runtime: runtime ?? null })), j.basicsAt, j.ratingsAt); // key (za pretragu) tek kad zatreba — 70 tis. naslova je skupo na TV-u
+  setRows(j.rows.map(([id, type, title, year, g, rating, votes, runtime]) => ({ id, type, title, year, genres: g ? g.split(',') : [], rating, votes, runtime: runtime ?? null })), j.basicsAt, j.ratingsAt); // key (for search) only when needed: 70k titles are expensive on a TV
 }
 try {
   const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
@@ -76,7 +76,7 @@ try {
 } catch {}
 
 export const ready = () => state.rows.length > 0;
-if (state.rows.length && !state.rows.some(r => r.runtime)) state.basicsAt = 0; // stari indeks bez trajanja → ponovo složi naslove
+if (state.rows.length && !state.rows.some(r => r.runtime)) state.basicsAt = 0; // old index without runtimes → rebuild the titles
 export const all = () => state.rows;
 export const rating = id => state.byId.get(id) ?? null;
 
@@ -92,7 +92,7 @@ function save() {
 }
 
 let running = null;
-// busy(): true dok netko gleda — tada ne preuzimamo ništa (ne otimamo brzinu filmu).
+// busy(): true while someone is watching; nothing is downloaded then, so the film keeps the bandwidth.
 export function refresh(busy = () => false, now = Date.now()) {
   const needBasics = now - state.basicsAt > 30 * DAY, needRatings = now - state.ratingsAt > 7 * DAY;
   if (running || (!needBasics && !needRatings) || busy()) return running;
@@ -112,5 +112,5 @@ export function refresh(busy = () => false, now = Date.now()) {
   return running;
 }
 
-// Za ⚙ Stanje sustava.
+// For the ⚙ system status page.
 export const info = () => ({ count: state.rows.length, basicsAt: state.basicsAt || null, ratingsAt: state.ratingsAt || null });
